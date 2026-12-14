@@ -1,0 +1,14 @@
+# PlatformIO
+.pio/
+.vscode/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Camera captures
+pc_viewer/captures/
+
+# Experimental viewers
+pc_viewer/viewer_v0.3.1.py
