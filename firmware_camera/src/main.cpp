@@ -12,8 +12,9 @@ static void put32(uint8_t* p, uint32_t v) { for(int i=0;i<4;i++) p[i]=uint8_t(v>
 static bool sendAll(const uint8_t* p, size_t n) {
     uint32_t last=millis();
     while(n && Serial) {
-        size_t k=Serial.write(p, n>256?256:n);
-        if(k) { p+=k; n-=k; last=millis(); }
+        size_t chunk = n > 64 ? 64 : n;
+        size_t k=Serial.write(p, chunk);
+        if(k) { p+=k; n-=k; last=millis(); Serial.flush(); delay(2); }
         else { if(millis()-last>2000) return false; delay(1); }
     }
     return n==0;
@@ -32,6 +33,10 @@ void loop() {
     camera_fb_t* fb=ready?esp_camera_fb_get():nullptr;
     bool ok=fb && fb->buf && fb->len>=4 && fb->len<=262144 && fb->format==PIXFORMAT_JPEG && fb->width==320 && fb->height==240 && fb->buf[0]==255 && fb->buf[1]==216 && fb->buf[fb->len-2]==255 && fb->buf[fb->len-1]==217;
     put32(h+8,ok?fb->len:0); put32(h+12,ok?crc32(fb->buf,fb->len):0);
-    if(sendAll(h,sizeof(h)) && ok) sendAll(fb->buf,fb->len);
+    if(sendAll(h,sizeof(h)) && ok) {
+        const bool sent = sendAll(fb->buf,fb->len);
+        Serial.flush();
+        if(!sent) delay(100);
+    }
     if(fb) esp_camera_fb_return(fb);
 }
