@@ -12,9 +12,9 @@ static void put32(uint8_t* p, uint32_t v) { for(int i=0;i<4;i++) p[i]=uint8_t(v>
 static bool sendAll(const uint8_t* p, size_t n) {
     uint32_t last=millis();
     while(n && Serial) {
-        size_t chunk = n > 64 ? 64 : n;
+        size_t chunk = n > 1024 ? 1024 : n;
         size_t k=Serial.write(p, chunk);
-        if(k) { p+=k; n-=k; last=millis(); Serial.flush(); delay(2); }
+        if(k) { p+=k; n-=k; last=millis(); Serial.flush(); }
         else { if(millis()-last>2000) return false; delay(1); }
     }
     return n==0;
