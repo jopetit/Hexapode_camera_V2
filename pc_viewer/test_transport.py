@@ -31,9 +31,66 @@ def receive(port):
     return seq, data
 
 
+
+import secrets
+from contextlib import contextmanager
+
+def sync(port, prefix, expected, seconds=8):
+    token = secrets.token_hex(8).encode()
+    target = expected + b' ' + token + b'\n'
+    error = b'ERROR ' + token + b'\n'
+    deadline = time.monotonic() + seconds
+    window = b''
+    while time.monotonic() < deadline:
+        port.write(b'\n' + prefix + b' ' + token + b'\n')
+        until = min(deadline, time.monotonic() + 2.0)
+        while time.monotonic() < until:
+            window += port.read_until(b"\n", size=256)
+            if error in window:
+                raise ValueError('Camera initialization failed')
+            if target in window:
+                return
+            window = window[-256:]
+    raise TimeoutError(f'{expected.decode()} not received; RX tail={window!r}')
+
+@contextmanager
+def session(name):
+    port = serial.Serial()
+    port.port = name
+    port.baudrate = 115200
+    port.timeout = 2
+    port.write_timeout = 2
+    port.dtr = False
+    port.rts = False
+    try:
+        port.open()
+        time.sleep(0.2)
+        port.rts = True
+        port.dtr = True
+        time.sleep(0.5)
+        sync(port, b'HELLO', b'READY')
+        port.timeout = 0.1
+        print('READY: session synchronized', flush=True)
+        try:
+            yield port
+        finally:
+            try:
+                sync(port, b'STOP', b'IDLE', 2)
+            except (TimeoutError, ValueError, serial.SerialException, OSError):
+                pass
+    finally:
+        if port.is_open:
+            try:
+                port.dtr = False
+                port.rts = False
+                time.sleep(0.2)
+            finally:
+                port.close()
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--port', default='COM4')
+    p.add_argument('--port', default='COM5')
     p.add_argument('--count', type=int, default=30)
     args = p.parse_args()
     if args.count < 1:
@@ -42,12 +99,10 @@ def main():
     out.mkdir(exist_ok=True)
     valid = 0
     previous = None
-    with serial.Serial(args.port, 115200, timeout=0.2, write_timeout=2) as port:
-        time.sleep(2)
-        port.reset_input_buffer()
+    with session(args.port) as port:
         for i in range(args.count):
             try:
-                port.write(b'C')
+                port.write(b'C\n')
                 seq, data = receive(port)
                 if previous is not None and seq != (previous + 1) % (2**32):
                     raise ValueError(f'Sequence discontinuity: {previous} -> {seq}')

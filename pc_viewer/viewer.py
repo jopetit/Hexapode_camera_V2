@@ -1,16 +1,45 @@
 import argparse
+from contextlib import contextmanager, ExitStack
 import time
 from pathlib import Path
 from datetime import datetime
 import serial
-from test_transport import receive
+from test_transport import receive, session
 
+
+@contextmanager
+def connect(port_name, attempts, settle):
+    for attempt in range(attempts):
+        stack = ExitStack()
+        try:
+            port = stack.enter_context(session(port_name))
+            port.write(b'C\n')
+            first = receive(port)
+        except (TimeoutError, ValueError, serial.SerialException, OSError) as exc:
+            stack.close()
+            print(f'Connection attempt {attempt+1}: {exc}', flush=True)
+            if attempt+1 == attempts: raise
+            time.sleep(0.25)
+            continue
+        with stack:
+            yield port, first
+        return
+
+
+def sync_recovery(port):
+    from test_transport import sync
+    port.reset_input_buffer()
+    sync(port, b'HELLO', b'READY')
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--port', default='COM5')
     p.add_argument('--scale', type=int, default=2, choices=[1,2,3,4])
+    p.add_argument('--attempts', type=int, default=3, choices=range(1, 6))
+    p.add_argument('--settle', type=float, default=2.0)
     args = p.parse_args()
+    if args.settle < 0:
+        p.error('--settle must be non-negative')
     out = Path(__file__).resolve().parent / 'captures'
     out.mkdir(exist_ok=True)
     good = corrupt = missing = timeouts = 0
@@ -19,20 +48,16 @@ def main():
     frame = jpeg = None
     fps = 0.0
     tick = time.monotonic()
-    name = 'Hexapode Camera v0.3.2'
+    name = 'Hexapode Camera v0.4.2-r1'
     cv2 = None
     try:
-        with serial.Serial(args.port, 115200, timeout=0.2, write_timeout=2) as port:
-            time.sleep(2)
-            port.reset_input_buffer()
-            port.write(b'C')
-            first = receive(port)
+        with connect(args.port, args.attempts, args.settle) as (port, first):
             print(f'First frame: {first[0]} | {len(first[1])} bytes | CRC32=OK | JPEG=OK', flush=True)
             import cv2
             import numpy as np
             cv2.namedWindow(name, cv2.WINDOW_NORMAL)
             start = time.monotonic()
-            print(f'Connected: {args.port}; requesting first frame')
+            print(f'Connected: {args.port}; streaming')
             tick = time.monotonic()
             while True:
                 if not paused:
@@ -41,7 +66,7 @@ def main():
                             seq, data = first
                             first = None
                         else:
-                            port.write(b'C')
+                            port.write(b'C\n')
                             seq, data = receive(port)
                         if previous is not None:
                             gap = (seq - previous - 1) % (2**32)
@@ -62,7 +87,10 @@ def main():
                     except TimeoutError as exc:
                         timeouts += 1
                         print(f'Timeout: {exc}')
-                        break
+                        sync_recovery(port)
+                        previous = None
+                        tick = time.monotonic()
+                        continue
                     except (ValueError, cv2.error) as exc:
                         corrupt += 1
                         print(f'Invalid frame: {exc}')
